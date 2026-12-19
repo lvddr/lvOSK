@@ -489,7 +489,6 @@ this._floating = false;
 this._keypadOpen = false;
 this._settingsMenuOpen = false;
 this._hideSuppressedUntil = 0;
-this._barTimer = 0;
 this._spyglassTimer = 0;
 this._spyglassPosTimer = 0;
 this._callout = null;
@@ -504,9 +503,8 @@ this._carousel = null;
 this._visible = false;
 this._height = 420;
 this._renderScheduled = false;
-this._barTimer = 0;
 this._settings = Object.assign(
-{keySize: 'compact', sound: false, autoShow: false, numpadByDefault: false},
+{keySize: 'compact', sound: false, autoShow: true, numpadByDefault: false},
 loadSettings());
 if (!KEY_SIZE_FACTORS[this._settings.keySize])
 this._settings.keySize = 'compact';
@@ -606,7 +604,6 @@ this._body.add_child(this._keypadBox);
 this._bodyRightPad = new St.Widget({width: 12});
 this._body.add_child(this._bodyRightPad);
 Main.layoutManager.uiGroup.add_child(this._container);
-this._buildBar();
 this._spyglass = new St.Label({text: '', style_class: 'keyboard-spyglass'});
 Main.layoutManager.uiGroup.add_child(this._spyglass);
 this._spyglass.hide();
@@ -1000,8 +997,6 @@ if (this._visible) {
 const [x, y] = this._targetPosition();
 this._container.set_position(x, y);
 }
-if (this._bar && this._bar.visible)
-this._positionBar();
 } catch (e) {
 console.error('lvosk monitor change error: ' + e);
 }
@@ -1761,67 +1756,8 @@ this._spyglassPosTimer = 0;
 }
 if (this._spyglass) this._spyglass.hide();
 }
-_buildBar() {
-this._bar = new St.Bin({
-style_class: 'lvosk-panel-pill',
-reactive: true,
-can_focus: false,
-x_expand: false,
-y_expand: false,
-child: new St.Icon({icon_name: 'input-keyboard-symbolic', icon_size: 18, style: 'color: #1c1c1c;'}),
-});
-this._bar.connect('button-press-event', (actor, event) => {
-if (event.get_button() === 1) {
-this.hideBar();
-this.show();
-return Clutter.EVENT_STOP;
-}
-return Clutter.EVENT_PROPAGATE;
-});
-this._bar.connect('touch-event', (actor, event) => {
-if (event.type() === Clutter.EventType.TOUCH_BEGIN) {
-this.hideBar();
-this.show();
-}
-return Clutter.EVENT_STOP;
-});
-Main.layoutManager.uiGroup.add_child(this._bar);
-this._bar.hide();
-}
-_positionBar() {
-const m = this._monitor();
-const size = 40;
-this._bar.set_size(size, size);
-this._bar.set_position(
-m.x + m.width - size - 16,
-m.y + m.height - size - 64);
-}
-showBar() {
-if (this._visible) return;
-if (this._bar.visible) return;
-this._positionBar();
-this._bar.opacity = 0;
-this._bar.show();
-this._bar.ease({opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-if (this._barTimer) {
-try { GLib.source_remove(this._barTimer); } catch (e) {}
-this._barTimer = 0;
-}
-}
-hideBar() {
-if (this._barTimer) {
-try { GLib.source_remove(this._barTimer); } catch (e) {}
-this._barTimer = 0;
-}
-if (this._bar && this._bar.visible) {
-this._bar.ease({opacity: 0, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_QUAD, onComplete: () => {
-try { this._bar.hide(); this._bar.opacity = 255; } catch (e) {}
-}});
-}
-}
 show() {
 if (this._visible) return;
-this.hideBar();
 this._previewText = '';
 const wantNumpad = this._settings.numpadByDefault === true;
 const changed = wantNumpad !== this._keypadOpen;
@@ -1889,33 +1825,122 @@ if (this._carouselReleaseId) {
 try { global.stage.disconnect(this._carouselReleaseId); } catch (e) {}
 this._carouselReleaseId = 0;
 }
-try { this._hideCarousel(); } catch (e) {} try { if (this._barTimer) GLib.source_remove(this._barTimer); } catch (e) {}
-this._barTimer = 0;
-try { if (this._bar) this._bar.destroy(); } catch (e) {}
+try { this._hideCarousel(); } catch (e) {}
 try { this._container.destroy(); } catch (e) {}
 }
 }
 // ===== impl.js =====
 let _kb = null;
 let _saved = null;
+let _focusPollId = 0;
+let _lastFocused = false;
+let _a11y = null;
+let _seat = null;
+let _lastDevice = null;
 function _hideGnomeKeyboard() {
 try {
 if (Main.keyboard && Main.keyboard.keyboardActor)
 Main.keyboard.keyboardActor.visible = false;
 } catch (e) {}
-}
-function _hasPhysicalKeyboard() {
 try {
-const [ok, bytes] = GLib.file_get_contents('/proc/bus/input/devices');
-if (!ok) return true;
-const text = new TextDecoder().decode(bytes);
-return /Handlers=.*kbd/.test(text);
+const box = Main.layoutManager.keyboardBox;
+if (box)
+box.hide();
+} catch (e) {}
+}
+function _lastDeviceIsTouchscreen() {
+try {
+return !!(_lastDevice &&
+_lastDevice.get_device_type() ===
+Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
 } catch (e) {
+return false;
+}
+}
+function _oskEnabled() {
+try {
+if (_a11y && _a11y.get_boolean('screen-keyboard-enabled'))
+return true;
+} catch (e) {}
+try {
+if (_seat && _seat.get_touch_mode())
+return _lastDeviceIsTouchscreen();
+} catch (e) {}
+return false;
+}
+function _textFocused() {
+try {
+const im = Main.inputMethod;
+const focus = im ? im.currentFocus : null;
+if (focus) {
+const hints = im.content_hints;
+if (hints && (hints & Clutter.InputContentHintFlags.INHIBIT_OSK))
+return false;
 return true;
 }
+} catch (e) {}
+try {
+const focus = global.stage.key_focus;
+return !!(focus && focus instanceof Clutter.Text);
+} catch (e) {
+return false;
+}
+}
+function _showOnFocus() {
+if (_kb && _kb.autoShow && _oskEnabled())
+_kb.show();
+}
+function _hideOnFocusLoss() {
+if (_kb && !_kb.settingsMenuOpen)
+_kb.hide();
+}
+function _onModeChanged() {
+_hideGnomeKeyboard();
+if (!_kb)
+return;
+if (!_oskEnabled()) {
+_hideOnFocusLoss();
+return;
+}
+if (_textFocused())
+_showOnFocus();
+}
+function _onLastDeviceChanged(backend, device) {
+try {
+if (device && device.get_device_type() ===
+Clutter.InputDeviceType.KEYBOARD_DEVICE)
+return;
+} catch (e) {}
+_lastDevice = device || null;
+_onModeChanged();
+}
+function _pollFocus() {
+if (!_kb)
+return GLib.SOURCE_REMOVE;
+const focused = _textFocused();
+if (focused !== _lastFocused) {
+_lastFocused = focused;
+if (focused)
+_showOnFocus();
+else
+_hideOnFocusLoss();
+}
+return GLib.SOURCE_CONTINUE;
 }
 function enable() {
 _kb = new KeyboardUI();
+try {
+_a11y = new Gio.Settings({
+schema_id: 'org.gnome.desktop.a11y.applications',
+});
+} catch (e) {
+_a11y = null;
+}
+try {
+_seat = global.stage.context.get_backend().get_default_seat();
+} catch (e) {
+_seat = null;
+}
 try {
 const Keyboard = KeyboardModule.Keyboard;
 _saved = {
@@ -1925,83 +1950,77 @@ close: Keyboard.prototype.close,
 _close: Keyboard.prototype._close,
 mgrOpen: Main.keyboard ? Main.keyboard.open : null,
 mgrClose: Main.keyboard ? Main.keyboard.close : null,
-imChangedIds: [],
-touchHandlerId: null,
+boxWasVisible: false,
+touchModeId: 0,
+lastDeviceId: 0,
+a11yChangedId: 0,
+panelStateId: 0,
 };
+try {
+_saved.boxWasVisible = !!(Main.layoutManager.keyboardBox &&
+Main.layoutManager.keyboardBox.visible);
+} catch (e) {}
 Keyboard.prototype.open = function () {
-if (_kb && _kb.autoShow) _kb.show();
+_showOnFocus();
 };
 Keyboard.prototype._open = function () {
-if (_kb && _kb.autoShow) _kb.show();
+_showOnFocus();
 };
 Keyboard.prototype.close = function () {
-if (_kb && !_kb.settingsMenuOpen) _kb.hide();
+_hideOnFocusLoss();
 };
 Keyboard.prototype._close = function () {
-if (_kb && !_kb.settingsMenuOpen) _kb.hide();
+_hideOnFocusLoss();
 };
 if (Main.keyboard) {
 Main.keyboard.open = (monitor) => {
 try { Main.layoutManager.keyboardIndex = monitor; } catch (e) {}
-if (_kb && _kb.autoShow) _kb.show();
+_showOnFocus();
 };
 Main.keyboard.close = () => {
-if (_kb && !_kb.settingsMenuOpen) _kb.hide();
+_hideOnFocusLoss();
 };
-_hideGnomeKeyboard();
 }
-_saved.touchHandlerId = global.stage.connect('captured-event', (actor, event) => {
 try {
-if (event.type() === Clutter.EventType.TOUCH_BEGIN) {
-let seq = null;
-try { seq = event.get_event_sequence(); } catch (e) { seq = null; }
-if (seq !== null && _kb) _kb.showBar();
-} else if (event.type() === Clutter.EventType.MOTION ||
-event.type() === Clutter.EventType.BUTTON_PRESS) {
-if (_kb) _kb.hideBar();
-}
-} catch (e) {}
-return Clutter.EVENT_PROPAGATE;
+_saved.panelStateId = Main.inputMethod.connect(
+'input-panel-state', (im, state) => {
+if (state === Clutter.InputPanelState.OFF ||
+(state === Clutter.InputPanelState.TOGGLE &&
+_kb && _kb._visible))
+_hideOnFocusLoss();
+else
+_showOnFocus();
 });
-if (Main.inputMethod) {
-const im = Main.inputMethod;
-const variants = ['current-focus', '_current-focus', '_currentFocus', 'currentFocus'];
-for (const v of variants) {
-try {
-const id = im.connect('notify::' + v, () => {
-try {
-const focused = im.currentFocus || im._currentFocus;
-if (focused) {
-if (_kb && _kb.autoShow) _kb.show();
-} else {
-if (_kb && !_kb.settingsMenuOpen) {
-let a = global.stage.key_focus;
-let onOsk = false;
-while (a) {
-if (a === _kb._container) { onOsk = true; break; }
-a = a.get_parent();
-}
-if (!onOsk) _kb.hide();
-}
-}
 } catch (e) {}
-});
-_saved.imChangedIds.push(id);
+try {
+if (_seat)
+_saved.touchModeId = _seat.connect(
+'notify::touch-mode', _onModeChanged);
 } catch (e) {}
-}
-}
-_hideGnomeKeyboard();
+try {
+_saved.lastDeviceId = global.backend.connect(
+'last-device-changed', _onLastDeviceChanged);
+} catch (e) {}
+try {
+if (_a11y)
+_saved.a11yChangedId = _a11y.connect(
+'changed::screen-keyboard-enabled', _onModeChanged);
+} catch (e) {}
 } catch (e) {
 console.error('win11-osk hook error: ' + e);
 }
-if (!_hasPhysicalKeyboard()) {
-GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
-try { if (_kb) _kb.showBar(); } catch (e) {}
-return GLib.SOURCE_REMOVE;
-});
-}
+_hideGnomeKeyboard();
+_lastFocused = _textFocused();
+if (_oskEnabled() && _lastFocused)
+_showOnFocus();
+_focusPollId = GLib.timeout_add(
+GLib.PRIORITY_DEFAULT_IDLE, 100, _pollFocus);
 }
 function disable() {
+if (_focusPollId) {
+try { GLib.source_remove(_focusPollId); } catch (e) {}
+_focusPollId = 0;
+}
 try {
 if (_saved) {
 const Keyboard = KeyboardModule.Keyboard;
@@ -2010,27 +2029,46 @@ Keyboard.prototype._open = _saved._open;
 Keyboard.prototype.close = _saved.close;
 Keyboard.prototype._close = _saved._close;
 if (Main.keyboard) {
-if (_saved.mgrOpen) Main.keyboard.open = _saved.mgrOpen;
-if (_saved.mgrClose) Main.keyboard.close = _saved.mgrClose;
-try { if (Main.keyboard.keyboardActor) Main.keyboard.keyboardActor.visible = true; } catch (e) {}
+if (_saved.mgrOpen)
+Main.keyboard.open = _saved.mgrOpen;
+if (_saved.mgrClose)
+Main.keyboard.close = _saved.mgrClose;
+try {
+if (Main.keyboard.keyboardActor)
+Main.keyboard.keyboardActor.visible = true;
+} catch (e) {}
 }
-if (Main.inputMethod && _saved.imChangedIds) {
-for (const id of _saved.imChangedIds) {
-try { Main.inputMethod.disconnect(id); } catch (e) {}
+if (_saved.panelStateId) {
+try { Main.inputMethod.disconnect(_saved.panelStateId); } catch (e) {}
 }
+if (_saved.touchModeId) {
+try { _seat.disconnect(_saved.touchModeId); } catch (e) {}
 }
-if (_saved.touchHandlerId) {
-try { global.stage.disconnect(_saved.touchHandlerId); } catch (e) {}
+if (_saved.lastDeviceId) {
+try { global.backend.disconnect(_saved.lastDeviceId); } catch (e) {}
+}
+if (_saved.a11yChangedId) {
+try { _a11y.disconnect(_saved.a11yChangedId); } catch (e) {}
+}
+if (_a11y) {
+try { _a11y.run_dispose(); } catch (e) {}
+}
+if (_saved.boxWasVisible) {
+try { Main.layoutManager.keyboardBox.show(); } catch (e) {}
 }
 }
 } catch (e) {
 console.error('win11-osk unhook error: ' + e);
 }
 _saved = null;
+_a11y = null;
+_seat = null;
+_lastDevice = null;
 if (_kb) {
 _kb.destroy();
 _kb = null;
 }
+_lastFocused = false;
 }
 
 export { enable, disable };

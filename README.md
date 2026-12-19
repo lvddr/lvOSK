@@ -36,10 +36,14 @@ Then log out and back in (or restart GNOME Shell) so the extension is discovered
 
 ## Usage
 
-- **Toggle keyboard:** click the yellow pill at the bottom-right (appears on touch).
+The keyboard follows GNOME's own on-screen-keyboard rules: it opens when a
+text field gets focus while the laptop is in tablet/touch mode, or when the
+**Screen Keyboard** accessibility switch is on. A mouse click on a text field
+in normal laptop mode does not open it. It closes again when the field loses
+focus or tablet mode ends. No button or pill needs to be pressed.
+
 - **Settings:** click the gear icon on the keyboard header.
 - **Numeric keypad:** click the grid icon to slide in the numpad.
-- **Dock/float:** click the minimize icon to toggle floating mode.
 - **Close:** click the X icon.
 
 ## Settings
@@ -50,10 +54,13 @@ Settings are stored in `~/.config/lvosk/settings.json`:
 {
   "keySize": "compact",
   "sound": true,
-  "autoShow": false,
+  "autoShow": true,
   "numpadByDefault": false
 }
 ```
+
+`autoShow` controls automatic pop-up on text focus; set it to `false` to
+disable the automatic keyboard.
 
 ## Development
 

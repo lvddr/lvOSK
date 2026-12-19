@@ -1,8 +1,8 @@
 {
   "uuid": "win11-osk@local",
   "name": "lvOSK",
-  "description": "On-screen keyboard with Windows 11 style layout and touch support.",
-  "version": "0.5.2",
+  "description": "On-screen keyboard with Windows 11 style layout that opens automatically on text focus under Wayland.",
+  "version": "0.6.1",
   "settings-schema": "org.gnome.shell.extensions.win11-osk",
   "shell-version": [
     "50",

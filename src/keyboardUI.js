@@ -78,7 +78,6 @@ export class KeyboardUI {
         this._keypadOpen = false;
         this._settingsMenuOpen = false;
         this._hideSuppressedUntil = 0;
-        this._barTimer = 0;
         this._spyglassTimer = 0;
         this._spyglassPosTimer = 0;
         this._callout = null;
@@ -93,9 +92,8 @@ export class KeyboardUI {
         this._visible = false;
         this._height = 420;
         this._renderScheduled = false;
-        this._barTimer = 0;
         this._settings = Object.assign(
-            {keySize: 'compact', sound: false, autoShow: false, numpadByDefault: false},
+            {keySize: 'compact', sound: false, autoShow: true, numpadByDefault: false},
             loadSettings());
         if (!KEY_SIZE_FACTORS[this._settings.keySize])
             this._settings.keySize = 'compact';
@@ -222,8 +220,6 @@ export class KeyboardUI {
 
         // Mount
         Main.layoutManager.uiGroup.add_child(this._container);
-
-        this._buildBar();
 
         this._spyglass = new St.Label({text: '', style_class: 'keyboard-spyglass'});
         Main.layoutManager.uiGroup.add_child(this._spyglass);
@@ -651,8 +647,6 @@ export class KeyboardUI {
                 const [x, y] = this._targetPosition();
                 this._container.set_position(x, y);
             }
-            if (this._bar && this._bar.visible)
-                this._positionBar();
         } catch (e) {
             console.error('lvosk monitor change error: ' + e);
         }
@@ -1510,71 +1504,8 @@ export class KeyboardUI {
         if (this._spyglass) this._spyglass.hide();
     }
 
-    _buildBar() {
-        this._bar = new St.Bin({
-            style_class: 'lvosk-panel-pill',
-            reactive: true,
-            can_focus: false,
-            x_expand: false,
-            y_expand: false,
-            child: new St.Icon({icon_name: 'input-keyboard-symbolic', icon_size: 18, style: 'color: #1c1c1c;'}),
-        });
-        this._bar.connect('button-press-event', (actor, event) => {
-            if (event.get_button() === 1) {
-                this.hideBar();
-                this.show();
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._bar.connect('touch-event', (actor, event) => {
-            if (event.type() === Clutter.EventType.TOUCH_BEGIN) {
-                this.hideBar();
-                this.show();
-            }
-            return Clutter.EVENT_STOP;
-        });
-        Main.layoutManager.uiGroup.add_child(this._bar);
-        this._bar.hide();
-    }
-
-    _positionBar() {
-        const m = this._monitor();
-        const size = 40;
-        this._bar.set_size(size, size);
-        this._bar.set_position(
-            m.x + m.width - size - 16,
-            m.y + m.height - size - 64);
-    }
-
-    showBar() {
-        if (this._visible) return;
-        if (this._bar.visible) return;
-        this._positionBar();
-        this._bar.opacity = 0;
-        this._bar.show();
-        this._bar.ease({opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-        if (this._barTimer) {
-            try { GLib.source_remove(this._barTimer); } catch (e) {}
-            this._barTimer = 0;
-        }
-    }
-
-    hideBar() {
-        if (this._barTimer) {
-            try { GLib.source_remove(this._barTimer); } catch (e) {}
-            this._barTimer = 0;
-        }
-        if (this._bar && this._bar.visible) {
-            this._bar.ease({opacity: 0, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_QUAD, onComplete: () => {
-                try { this._bar.hide(); this._bar.opacity = 255; } catch (e) {}
-            }});
-        }
-    }
-
     show() {
         if (this._visible) return;
-        this.hideBar();
         this._previewText = '';
         const wantNumpad = this._settings.numpadByDefault === true;
         const changed = wantNumpad !== this._keypadOpen;
@@ -1644,9 +1575,7 @@ export class KeyboardUI {
             try { global.stage.disconnect(this._carouselReleaseId); } catch (e) {}
             this._carouselReleaseId = 0;
         }
-        try { this._hideCarousel(); } catch (e) {}        try { if (this._barTimer) GLib.source_remove(this._barTimer); } catch (e) {}
-        this._barTimer = 0;
-        try { if (this._bar) this._bar.destroy(); } catch (e) {}
+        try { this._hideCarousel(); } catch (e) {}
         try { this._container.destroy(); } catch (e) {}
     }
 }
