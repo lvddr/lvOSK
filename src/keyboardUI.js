@@ -11,6 +11,7 @@ import {getLayout} from './layouts.js';
 import {InputController} from './inputController.js';
 
 const SLIDE_MS = 180;
+const CAROUSEL_HOLD_MS = 350;
 
 const SETTINGS_PATH = GLib.build_filenamev([
     GLib.get_user_config_dir(), 'lvosk', 'settings.json',
@@ -38,6 +39,7 @@ function bundledPath(name) {
 
 const KEYPAD_ICON_PATH = bundledPath('keypad-icon.svg');
 const CLICK_SOUND_OK = !!CLICK_SOUND && GLib.file_test(CLICK_SOUND, GLib.FileTest.EXISTS);
+const CLICK_FILE = CLICK_SOUND_OK ? Gio.File.new_for_path(CLICK_SOUND) : null;
 const KEY_SIZE_FACTORS = {compact: 0.62, default: 0.82, large: 0.95};
 const KEY_SIZE_LABELS = {compact: 'Compact', default: 'Default', large: 'Large'};
 const KEY_SIZE_ORDER = ['compact', 'default', 'large'];
@@ -93,7 +95,7 @@ export class KeyboardUI {
         this._height = 420;
         this._renderScheduled = false;
         this._settings = Object.assign(
-            {keySize: 'compact', sound: false, autoShow: true, numpadByDefault: false},
+            {keySize: 'compact', sound: true, autoShow: true, numpadByDefault: false},
             loadSettings());
         if (!KEY_SIZE_FACTORS[this._settings.keySize])
             this._settings.keySize = 'compact';
@@ -343,7 +345,7 @@ export class KeyboardUI {
         menu.addMenuItem(this._keySizeItem);
 
         this._soundItem = new PopupMenu.PopupSwitchMenuItem(
-            'Sound feedback', this._settings.sound === true);
+            'Key click sound', this._settings.sound !== false);
         this._soundItem.connect('toggled', (item, state) => {
             this._settings.sound = state;
             saveSettings(this._settings);
@@ -378,14 +380,13 @@ export class KeyboardUI {
     }
 
     _playClick() {
-        if (!this._settings.sound)
+        if (this._settings.sound === false)
             return;
         try {
             const player = global.display.get_sound_player();
             if (CLICK_SOUND_OK) {
                 player.play_from_file(
-                    Gio.File.new_for_path(CLICK_SOUND),
-                    'On-screen keyboard key', null);
+                    CLICK_FILE, 'On-screen keyboard key', null);
                 return;
             }
         } catch (e) {}
@@ -612,9 +613,11 @@ export class KeyboardUI {
                 if (symbols.length < 2) continue;
                 const base = symbols[0];
                 if (!/^[a-zA-Z]$/.test(base)) continue;
-                const lower = base.toLowerCase();
-                const upper = base.toUpperCase();
+                const lowerKey = base.toLowerCase();
+                const upperKey = base.toUpperCase();
                 const collected = [];
+                const lowerChars = [];
+                const upperChars = [];
                 for (let i = 1; i < symbols.length; i++) {
                     const sym = symbols[i];
                     if (!sym || sym === 'VoidSymbol' || sym === 'NoSymbol') continue;
@@ -623,13 +626,28 @@ export class KeyboardUI {
                         if (sym.length === 1 && sym !== base && /[^\s]/.test(sym))
                             ch = sym;
                     }
-                    if (ch && ch !== base && collected.indexOf(ch) < 0)
-                        collected.push(ch);
+                    if (!ch || ch === base || collected.indexOf(ch) >= 0)
+                        continue;
+                    // The second XKB level is just the base letter in the
+                    // other case; it is not a special character.
+                    if (ch.toLowerCase() === base.toLowerCase())
+                        continue;
+                    collected.push(ch);
+                    if (ch.toLowerCase() === ch.toUpperCase()) {
+                        // Uncased symbols (digits, punctuation) work in both layers.
+                        lowerChars.push(ch);
+                        upperChars.push(ch);
+                    } else {
+                        if (ch.toLowerCase() === ch)
+                            lowerChars.push(ch);
+                        if (ch.toUpperCase() === ch)
+                            upperChars.push(ch);
+                    }
                 }
-                if (collected.length) {
-                    this._specialChars[lower] = collected;
-                    this._specialChars[upper] = collected;
-                }
+                if (lowerChars.length)
+                    this._specialChars[lowerKey] = lowerChars;
+                if (upperChars.length)
+                    this._specialChars[upperKey] = upperChars;
             }
             this._xkbCacheKey = cacheKey;
         } catch (e) {
@@ -969,13 +987,14 @@ export class KeyboardUI {
                     this._carouselTimer = 0;
                 }
                 const specials = this._specialChars[spec.label];
-                this._carouselTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 800, () => {
-                    this._carouselTimer = 0;
-                    key._carouselTriggered = true;
-                    this._carouselTriggered = true;
-                    this._showCarousel(key, specials);
-                    return GLib.SOURCE_REMOVE;
-                });
+                this._carouselTimer = GLib.timeout_add(
+                    GLib.PRIORITY_DEFAULT, CAROUSEL_HOLD_MS, () => {
+                        this._carouselTimer = 0;
+                        key._carouselTriggered = true;
+                        this._carouselTriggered = true;
+                        this._showCarousel(key, specials);
+                        return GLib.SOURCE_REMOVE;
+                    });
             }
             if (spec.type === 'action' && spec.action === 'shift') {
                 if (this._shiftHoldSource) {
@@ -1263,40 +1282,60 @@ export class KeyboardUI {
     }
 
     _showCallout(key, text) {
-        this._hideCallout();
-        if (!text)
+        if (!text) {
+            this._hideCallout();
             return;
-        const popup = new St.Label({text: String(text), style_class: 'key-callout'});
-        popup.add_style_class_name(this._theme === 'light' ? 'light' : 'dark');
-        popup.hide();
-        Main.layoutManager.uiGroup.add_child(popup);
-        this._callout = popup;
-        // Capture the key's position up front, while it is still alive. The
-        // deferred positioning below must not touch the (possibly destroyed)
-        // key, since that can crash GNOME Shell.
-        let kx = 0, ky = 0, kw = 0, kh = 0;
+        }
+        // Reuse a single actor: creating/destroying a styled label on every
+        // keypress causes a style + layout pass and makes fast typing stutter.
+        let popup = this._callout;
+        if (!popup) {
+            popup = new St.Label({style_class: 'key-callout'});
+            Main.layoutManager.uiGroup.add_child(popup);
+            this._callout = popup;
+        }
+        const cls = 'key-callout ' +
+            (this._theme === 'light' ? 'light' : 'dark');
+        if (popup.style_class !== cls)
+            popup.style_class = cls;
+        if (popup.text !== String(text))
+            popup.text = String(text);
+
+        // Capture the key's position while it is still alive; touching a
+        // destroyed key from a deferred callback can crash GNOME Shell.
+        let kx = 0, ky = 0, kw = 0;
         try {
             [kx, ky] = key.get_transformed_position();
-            [kw, kh] = key.get_size();
-        } catch (e) {
-            // key gone; still try to show popup at origin
-        }
-        // position after allocation, then show (avoids top-left flash)
+            [kw] = key.get_size();
+        } catch (e) {}
+
         if (this._calloutTimeout) {
             try { GLib.source_remove(this._calloutTimeout); } catch (e) {}
             this._calloutTimeout = 0;
         }
-        this._calloutTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
-            this._calloutTimeout = 0;
+        const place = () => {
+            if (this._destroyed || this._callout !== popup)
+                return;
             try {
                 const [pw, ph] = popup.get_size();
-                const cx = kx + kw / 2 - pw / 2;
-                const cy = ky - ph - 12;
-                popup.set_position(Math.round(cx), Math.round(cy));
-                if (popup) popup.show();
+                popup.set_position(
+                    Math.round(kx + kw / 2 - pw / 2), Math.round(ky - ph - 12));
+                popup.show();
             } catch (e) {}
-            return GLib.SOURCE_REMOVE;
-        });
+        };
+        const [pw, ph] = popup.get_size();
+        if (pw > 0 && ph > 0) {
+            // Already allocated: show on this very frame, no delay.
+            place();
+        } else {
+            // First use: wait one frame for allocation to avoid a flash at 0,0.
+            this._calloutTimeout = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT, 30, () => {
+                    this._calloutTimeout = 0;
+                    place();
+                    return GLib.SOURCE_REMOVE;
+                });
+        }
     }
 
     _hideCallout() {
@@ -1305,9 +1344,28 @@ export class KeyboardUI {
             this._calloutTimeout = 0;
         }
         if (this._callout) {
-            try { this._callout.destroy(); } catch (e) {}
-            this._callout = null;
+            try { this._callout.hide(); } catch (e) {}
         }
+    }
+
+    _eventInCarousel(event) {
+        if (!this._carousel)
+            return false;
+        try {
+            let actor = event.get_actor ? event.get_actor() : null;
+            while (actor) {
+                if (actor === this._carousel)
+                    return true;
+                actor = actor.get_parent();
+            }
+        } catch (e) {}
+        try {
+            const [x, y] = event.get_coords();
+            const [cx, cy] = this._carousel.get_transformed_position();
+            const [cw, ch] = this._carousel.get_size();
+            return x >= cx && x <= cx + cw && y >= cy && y <= cy + ch;
+        } catch (e) {}
+        return false;
     }
 
     _showCarousel(key, chars) {
@@ -1385,6 +1443,22 @@ export class KeyboardUI {
         Main.layoutManager.uiGroup.add_child(box);
         this._carousel = box;
 
+        // Dismiss on any press/tap outside the carousel. Propagate the event
+        // so the click still reaches whatever the user actually clicked.
+        this._carouselReleaseId = global.stage.connect(
+            'captured-event', (stage, event) => {
+                if (!this._carousel)
+                    return Clutter.EVENT_PROPAGATE;
+                const type = event.type();
+                if (type !== Clutter.EventType.BUTTON_PRESS &&
+                    type !== Clutter.EventType.TOUCH_BEGIN)
+                    return Clutter.EVENT_PROPAGATE;
+                if (this._eventInCarousel(event))
+                    return Clutter.EVENT_PROPAGATE;
+                this._hideCarousel();
+                return Clutter.EVENT_PROPAGATE;
+            });
+
         // Position above the key after allocation.
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
             try {
@@ -1402,10 +1476,15 @@ export class KeyboardUI {
             return GLib.SOURCE_REMOVE;
         });
 
-        // Keep carousel open until a key in it is pressed/released or tapped.
+        // Stays open until a carousel key is used, the keyboard closes, or
+        // the user presses/taps anywhere outside the carousel.
     }
 
     _hideCarousel() {
+        if (this._carouselReleaseId) {
+            try { global.stage.disconnect(this._carouselReleaseId); } catch (e) {}
+            this._carouselReleaseId = 0;
+        }
         this._carouselHeld = false;
         if (this._carouselActiveKey) {
             try { this._carouselActiveKey.remove_style_pseudo_class('hover'); } catch (e) {}
@@ -1433,6 +1512,10 @@ export class KeyboardUI {
         }
         if (!text) {
             this._spyglass.hide();
+            if (this._spyglassPosTimer) {
+                try { GLib.source_remove(this._spyglassPosTimer); } catch (e) {}
+                this._spyglassPosTimer = 0;
+            }
             if (this._previewBar) {
                 this._previewBar.text = '';
                 this._previewBar.hide();
@@ -1455,11 +1538,10 @@ export class KeyboardUI {
             this._previewBar.text = display;
             this._previewBar.show();
         }
-        // position above keyboard
-        if (this._spyglassPosTimer) {
-            try { GLib.source_remove(this._spyglassPosTimer); } catch (e) {}
-            this._spyglassPosTimer = 0;
-        }
+        // Position above keyboard. Keep a single pending timer instead of
+        // creating a new one for every character.
+        if (this._spyglassPosTimer)
+            return;
         this._spyglassPosTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
             this._spyglassPosTimer = 0;
             try {
@@ -1571,6 +1653,8 @@ export class KeyboardUI {
         try { if (this._calloutTimeout) GLib.source_remove(this._calloutTimeout); } catch (e) {}
         this._calloutTimeout = 0;
         try { if (this._spyglass) this._spyglass.destroy(); } catch (e) {}
+        try { if (this._callout) this._callout.destroy(); } catch (e) {}
+        this._callout = null;
         if (this._carouselReleaseId) {
             try { global.stage.disconnect(this._carouselReleaseId); } catch (e) {}
             this._carouselReleaseId = 0;

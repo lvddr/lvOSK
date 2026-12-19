@@ -32,7 +32,7 @@ built-in keyboard — and stays out of the way the rest of the time.
 - System keymap aware: shows language-specific alternate characters
 - Optional numpad, emoji panel, and input-source switching
 - Follows the system light/dark theme
-- Optional key-click sound
+- Short iPhone-style key click sound (can be turned off)
 
 ## Requirements
 
@@ -73,7 +73,8 @@ yet.
 
 ## Usage
 
-- **Settings:** gear icon on the keyboard header
+- **Settings:** gear icon on the keyboard header (`Key click sound` turns the
+  sound on/off)
 - **Numeric keypad:** `Keypad` button on the header
 - **Input source:** language button on the header
 - **Close:** `×` button on the header
@@ -97,7 +98,7 @@ Settings live in `~/.config/lvosk/settings.json`:
 | Option | Default | Description |
 | --- | --- | --- |
 | `keySize` | `compact` | `compact`, `default`, or `large` |
-| `sound` | `true` | Play a click sound on keypress |
+| `sound` | `true` | Play an iPhone-style click on keypress |
 | `autoShow` | `true` | Open automatically on text focus |
 | `numpadByDefault` | `false` | Show the numpad whenever the keyboard opens |
 
